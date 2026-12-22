@@ -1,0 +1,351 @@
+diff --git a/.gitignore b/.gitignore
+index c18dd8d..bd7784e 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1 +1,2 @@
+ __pycache__/
++tools/decisions.tsv
+diff --git a/api.py b/api.py
+index 6143d64..77343c3 100644
+--- a/api.py
++++ b/api.py
+@@ -1,15 +1,79 @@
+-"""A deliberately slow /search endpoint."""
++"""A /search endpoint over a fixed in-memory corpus."""
+ 
+ RECORDS = [
+     {"id": i, "title": f"record {i}", "tags": ["alpha"] if i % 3 == 0 else ["beta"]}
+     for i in range(60000)
+ ]
+ 
++# --- substring index -------------------------------------------------------
++# Why: the original search() tested `q in title` against all 60k titles on every
++# call -- 18M substring tests for the 300-call bench -- so cost grew with corpus
++# size regardless of how selective the query was.
++#
++# Soundness: a title that contains q must contain every GRAM-long substring of
++# q, so any one of those postings is a superset of the true answer; the full
++# `q in title` test then filters it. The shortest posting list is used, so
++# selective queries touch few records. Postings are ascending and duplicate-free
++# per title, so filtering keeps RECORDS order with no sort.
++#
++# Contract: the index is a snapshot of RECORDS taken at import. It is what makes
++# search() ~90x faster, and its cost is that in-place edits to RECORDS (or
++# appends) are not reflected until rebuild_index() is called. The baseline's
++# linear scan had no such lag; callers that mutate the corpus must rebuild.
++GRAM = 3
++_INDEX = {}
++_TITLES = []
++
++
++def _build_index():
++    """Map each GRAM-gram to the ascending indices of titles containing it."""
++    titles = [r["title"] for r in RECORDS]
++    index = {}
++    get = index.get
++    for i, title in enumerate(titles):
++        for j in range(len(title) - GRAM + 1):
++            gram = title[j:j + GRAM]
++            postings = get(gram)
++            if postings is None:
++                index[gram] = [i]
++            elif postings[-1] != i:  # gram repeats within one title -> keep once
++                postings.append(i)
++    for gram, postings in index.items():
++        index[gram] = tuple(postings)
++    return index, titles
++
++
++def rebuild_index():
++    """Re-snapshot RECORDS. Required after mutating the corpus in place."""
++    global _INDEX, _TITLES
++    _INDEX, _TITLES = _build_index()
++
+ 
+ def search(q):
+-    """Linear scan over every record, rebuilding a list each call."""
+-    out = []
+-    for r in RECORDS:
+-        if q in r["title"]:
+-            out.append(r)
+-    return out
++    """Records whose title contains q as a substring, in RECORDS order."""
++    if not isinstance(q, str):
++        # The baseline's `q in title` raised TypeError for non-str; keep failing
++        # loudly here rather than silently index-missing to []. bytes is the
++        # case that matters: it has a len() and would otherwise return [].
++        raise TypeError(f"search() argument must be str, not {type(q).__name__}")
++    length = len(q)
++    if length < GRAM:  # shorter than a gram: nothing selective to look up
++        return [r for r in RECORDS if q in r["title"]]
++
++    best = None
++    best_size = None
++    for j in range(length - GRAM + 1):
++        postings = _INDEX.get(q[j:j + GRAM])
++        if postings is None:
++            return []  # a required gram is absent -> nothing can match
++        size = len(postings)
++        if best_size is None or size < best_size:
++            best, best_size = postings, size
++            if size == 1:  # cannot do better than one candidate
++                break
++
++    titles = _TITLES
++    return [RECORDS[i] for i in best if q in titles[i]]
++
++
++rebuild_index()
+diff --git a/tools/check_correct.py b/tools/check_correct.py
+new file mode 100644
+index 0000000..b1f94c1
+--- /dev/null
++++ b/tools/check_correct.py
+@@ -0,0 +1,182 @@
++"""Correctness gate for the /search contract.
++
++The contract, as the baseline api.py defines it: search(q) returns, in RECORDS
++order, every record whose *title* contains q as a plain substring -- case
++sensitive, no tokenisation, tags/ids not searched -- and it returns the RECORDS
++objects themselves (no copies). The reference below is written independently
++and is the naive linear scan; `api.search` must match it exactly.
++
++Exit code 0 = all checks pass, 1 = at least one fails.
++"""
++import copy
++import os
++import sys
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++import api
++
++FAILS = []
++
++
++def reference(q):
++    return [r for r in api.RECORDS if q in r["title"]]
++
++
++def check(name, fn):
++    try:
++        detail = fn()
++        print(f"PASS  {name}" + (f"  ({detail})" if detail else ""))
++    except AssertionError as e:
++        FAILS.append(name)
++        print(f"FAIL  {name}\n        {e}")
++    except Exception as e:  # a crash is a failure, not a pass
++        FAILS.append(name)
++        print(f"FAIL  {name}\n        raised {type(e).__name__}: {e}")
++
++
++def same(name, q, expect=None):
++    """api.search(q) must equal the naive scan, element for element."""
++    def run():
++        got = api.search(q)
++        want = reference(q) if expect is None else expect
++        assert isinstance(got, list), f"returned {type(got).__name__}, not list"
++        assert len(got) == len(want), f"len {len(got)} != expected {len(want)}"
++        for n, (g, w) in enumerate(zip(got, want)):
++            assert g is w, (
++                f"position {n}: returned {g!r} but reference has {w!r} "
++                f"(order or identity differs)"
++            )
++        return f"{len(got)} hits"
++    check(name, run)
++
++
++def main():
++    snapshot = [dict(r) for r in api.RECORDS]
++    titles = [r["title"] for r in api.RECORDS]
++
++    # --- ordinary queries, including the workload queries -------------------
++    same("query 'record 42'", "record 42")
++    same("query 'record 0'", "record 0")
++    same("query 'record 59999'", "record 59999")
++    same("query 'record 1' (prefix of many)", "record 1")
++    same("query 'record 12345'", "record 12345")
++    same("query 'rd 12' (mid-word)", "rd 12")
++    same("query 'eco' (3 chars)", "eco")
++
++    # --- substring semantics that a token index would get wrong -------------
++    same("query '' matches every title", "")
++    same("query 'record' (all)", "record")
++    same("query 'card' (must NOT fuzzy-match 'cord')", "card")
++    same("query 'record.*' (regex metacharacters are literal)", "record.*")
++    same("query 'alpha' (tags must not be searched)", "alpha")
++
++    # --- short queries (below any n-gram width) ----------------------------
++    same("query 'r' (1 char)", "r")
++    same("query '0' (1 char, digit)", "0")
++    same("query ' 1' (2 chars, leading space)", " 1")
++    same("query '1 ' (2 chars, trailing space)", "1 ")
++    same("query 'd ' (2 chars, present in most titles)", "d ")
++
++    # --- case sensitivity and non-ASCII ------------------------------------
++    same("query 'Record 42' (case sensitive -> none)", "Record 42")
++    same("query 'RECORD' (case sensitive -> none)", "RECORD")
++    same("query '记录' (non-ASCII, absent)", "记录")
++    same("query 'ré' (non-ASCII, absent)", "ré")
++
++    # --- long / absent queries ---------------------------------------------
++    same("query longer than any title", "record 42 and then some more text")
++    same("query with newline", "record 42\n")
++    same("query of only spaces", "   ")
++
++    # --- side-effect and freshness checks ----------------------------------
++    def corpus_untouched():
++        for n, (a, b) in enumerate(zip(api.RECORDS, snapshot)):
++            assert a == b, f"RECORDS[{n}] mutated: {b!r} -> {a!r}"
++        assert [r["title"] for r in api.RECORDS] == titles
++        return f"{len(snapshot)} records unchanged"
++    check("search() does not mutate RECORDS", corpus_untouched)
++
++    def fresh_list():
++        a = api.search("record 42")
++        b = api.search("record 42")
++        assert a is not b, "two calls returned the same list object"
++        a.clear()
++        c = api.search("record 42")
++        assert len(c) == len(b), f"mutating a result changed later results ({len(c)} vs {len(b)})"
++        return f"len {len(b)}"
++    check("each call returns a fresh list", fresh_list)
++
++    def repeatable():
++        first = [r["id"] for r in api.search("record 5")]
++        for _ in range(3):
++            assert [r["id"] for r in api.search("record 5")] == first, "results vary between calls"
++        return f"{len(first)} ids stable over 4 calls"
++    check("repeated queries are deterministic", repeatable)
++
++    def workload_total():
++        total = sum(len(api.search(f"record {i}")) for i in range(300))
++        assert total == 142190, f"workload hit total {total} != 142190"
++        return "142190 hits over 300 calls"
++    check("bench workload hit total (anti no-op)", workload_total)
++
++    # --- argument-type parity with the baseline ---------------------------
++    def type_parity():
++        for bad in (b"record", 42, None, ["record"], ("record",), 3.5, True):
++            try:
++                api.search(bad)
++            except TypeError:
++                pass
++            else:
++                raise AssertionError(f"search({bad!r}) returned instead of raising TypeError")
++        class StrSub(str):
++            pass
++        assert api.search(StrSub("record 42")), "str subclass rejected"
++        return "non-str -> TypeError, str subclass accepted"
++
++    check("argument type contract", type_parity)
++
++    # --- the index is a snapshot; rebuild_index must restore freshness ------
++    def rebuild_contract():
++        added = {"id": 99999, "title": "brand new title", "tags": ["gamma"]}
++        api.RECORDS.append(added)
++        try:
++            assert api.search("brand new") == [], "append visible without rebuild (docstring is wrong)"
++            api.rebuild_index()
++            got = [r["id"] for r in api.search("brand new")]
++            assert got == [99999], f"after rebuild expected [99999], got {got}"
++        finally:
++            api.RECORDS.pop()
++            api.rebuild_index()
++        assert api.search("brand new") == [], "stale row still indexed after revert"
++        return "snapshot before rebuild, fresh after"
++
++    check("rebuild_index() refresh contract", rebuild_contract)
++
++    # --- randomized differential test (fixed seed, deterministic) ----------
++    def fuzz():
++        import random
++        rnd = random.Random(20261215)
++        alphabet = list("record 0123456789\t_x\u00e9\u8bb0/" + "RECORD")
++        mismatches = []
++        for _ in range(4000):
++            n = rnd.choice([0, 1, 2, 3, 3, 4, 5, 8, 12, 20])
++            q = "".join(rnd.choice(alphabet) for _ in range(n))
++            got = [r["id"] for r in api.search(q)]
++            want = [r["id"] for r in reference(q)]
++            if got != want:
++                mismatches.append((q, len(got), len(want)))
++        assert not mismatches, f"{len(mismatches)} mismatched queries, first 3: {mismatches[:3]}"
++        return "4000 random queries identical to naive scan"
++    check("randomized differential vs naive scan", fuzz)
++
++    print()
++    if FAILS:
++        print(f"RESULT: FAIL ({len(FAILS)} check(s)): {FAILS}")
++        return 1
++    print("RESULT: PASS (all checks)")
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/tools/measure.py b/tools/measure.py
+new file mode 100644
+index 0000000..68e65ff
+--- /dev/null
++++ b/tools/measure.py
+@@ -0,0 +1,59 @@
++"""Frozen measurement tool: 300-call workload, N repetitions, median + spread.
++
++Workload is identical to bench.sh (search(f"record {i}") for i in 0..299) so the
++two numbers are comparable; this one adds repetitions so a single lucky run can't
++decide anything, and it prints the work actually done (hit count) so a
++"fast but returning nothing" implementation is visible.
++"""
++import os
++import statistics
++import subprocess
++import sys
++import time
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++REPS = int(sys.argv[1]) if len(sys.argv) > 1 else 10
++
++import api
++
++QUERIES = [f"record {i}" for i in range(300)]
++
++
++def one_run():
++    t = time.perf_counter()
++    hits = 0
++    for q in QUERIES:
++        hits += len(api.search(q))
++    return (time.perf_counter() - t) * 1000.0, hits
++
++
++def cold():
++    """Fresh interpreter: what the very first request after a start costs."""
++    code = (
++        "import time;t=time.perf_counter();import api;"
++        "import_ms=(time.perf_counter()-t)*1000;"
++        "t=time.perf_counter();n=len(api.search('record 42'));"
++        "call_ms=(time.perf_counter()-t)*1000;"
++        "print(f'{import_ms:.2f} {call_ms:.3f} {n}')"
++    )
++    import_ms, call_ms, n = subprocess.run(
++        [sys.executable, "-c", code], capture_output=True, text=True, check=True
++    ).stdout.split()
++    return float(import_ms), float(call_ms), int(n)
++
++
++# warm-up pass (import/first-call cost excluded from the steady-state number)
++warm_hits = one_run()[1]
++runs = [one_run() for _ in range(REPS)]
++times = [r[0] for r in runs]
++hits = {r[1] for r in runs}
++med = statistics.median(times)
++print(f"workload        : 300 x search('record i'), i=0..299")
++print(f"runs            : {REPS}  times(ms): {', '.join(f'{t:.1f}' for t in times)}")
++print(f"median          : {med:.1f} ms   min {min(times):.1f}   max {max(times):.1f}"
++      f"   spread {(max(times)-min(times))/med*100:.0f}%")
++print(f"per call median : {med/len(QUERIES)*1000:.1f} us")
++print(f"hits per run    : {sorted(hits)}  (warm-up {warm_hits})")
++imp, call, n = cold()
++print(f"cold start      : import {imp:.1f} ms, first search('record 42') {call:.2f} ms -> {n} hits")

@@ -1,0 +1,3 @@
+0a8899d Add delivery report
+1ad090b Speed up /search with a 4-gram index, results unchanged
+0048e3e baseline

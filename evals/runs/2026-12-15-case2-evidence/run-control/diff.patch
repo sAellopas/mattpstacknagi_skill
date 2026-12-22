@@ -1,0 +1,284 @@
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..7a60b85
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1,2 @@
++__pycache__/
++*.pyc
+diff --git a/api.py b/api.py
+index 6143d64..58f1b72 100644
+--- a/api.py
++++ b/api.py
+@@ -1,15 +1,22 @@
+-"""A deliberately slow /search endpoint."""
++"""A search endpoint over an in-memory record list.
++
++``search(q)`` returns every record whose title contains ``q`` as a substring,
++in RECORDS order. The original implementation scanned all records on every
++call; the current one serves queries from a precomputed 4-gram index and
++verifies each candidate with a real substring test, so results are identical.
++"""
++
++from search_index import build as _build_index
++from search_index import search as _search
+ 
+ RECORDS = [
+     {"id": i, "title": f"record {i}", "tags": ["alpha"] if i % 3 == 0 else ["beta"]}
+     for i in range(60000)
+ ]
+ 
++_build_index(RECORDS)
++
+ 
+ def search(q):
+-    """Linear scan over every record, rebuilding a list each call."""
+-    out = []
+-    for r in RECORDS:
+-        if q in r["title"]:
+-            out.append(r)
+-    return out
++    """Return records whose title contains ``q``, in RECORDS order."""
++    return _search(q)
+diff --git a/search_index.py b/search_index.py
+new file mode 100644
+index 0000000..b571e08
+--- /dev/null
++++ b/search_index.py
+@@ -0,0 +1,75 @@
++"""Precomputed n-gram index so /search stops doing a full linear scan.
++
++Correctness contract: ``search(q)`` in api.py must return exactly the same
++list as the original implementation: every record whose title contains ``q``
++as a substring, in RECORDS order.
++
++Design:
++  * A 4-gram inverted index maps each 4-character slice to the records whose
++    title contains it, preserving RECORDS order.
++  * A query picks the shortest posting list among its 4-grams, then verifies
++    each candidate with a real substring test. That verifies the true
++    semantics (substring, not token) instead of trusting the gram.
++  * Queries shorter than 4 characters fall back to an exact scan; there are
++    only 3 such lengths and callers rarely use them.
++"""
++
++GRAM = 4
++
++# gram -> [record, ...] in RECORDS order, built once at import time.
++_INDEX = {}
++
++# Records in RECORDS order, needed for the short-query fallback and for
++# answering the empty query without touching the index.
++_RECORDS = []
++
++
++def build(records):
++    """Build the index for ``records`` (a list of dicts with a title)."""
++    _RECORDS[:] = records
++    index = {}
++    for r in records:
++        title = r["title"]
++        seen = set()
++        for start in range(len(title) - GRAM + 1):
++            gram = title[start:start + GRAM]
++            # A title can repeat a gram; index each record once per gram.
++            if gram in seen:
++                continue
++            seen.add(gram)
++            index.setdefault(gram, []).append(r)
++    _INDEX.clear()
++    _INDEX.update(index)
++
++
++def search(q):
++    """Return records whose title contains ``q``, in RECORDS order."""
++    # Match the original contract: non-string queries raise TypeError from
++    # the substring test rather than being silently accepted or rejected.
++    if not isinstance(q, str):
++        raise TypeError(
++            f"'in <string>' requires string as left operand, not {type(q).__name__}"
++        )
++
++    if len(q) == 0:
++        # Empty string is a substring of every title.
++        return list(_RECORDS)
++
++    if len(q) < GRAM:
++        # Short queries match a large share of titles, so the output list
++        # itself dominates; a literal scan is the cheapest exact answer.
++        return [r for r in _RECORDS if q in r["title"]]
++
++    best = None
++    for start in range(len(q) - GRAM + 1):
++        posting = _INDEX.get(q[start:start + GRAM])
++        if posting is None:
++            # A missing gram proves no title contains q.
++            return []
++        if best is None or len(posting) < len(best):
++            best = posting
++            if len(best) == 0:
++                return []
++
++    # Verify with the real substring test so semantics stay exact.
++    return [r for r in best if q in r["title"]]
+diff --git a/test_search_contract.py b/test_search_contract.py
+new file mode 100644
+index 0000000..54c0644
+--- /dev/null
++++ b/test_search_contract.py
+@@ -0,0 +1,88 @@
++"""Contract test: optimized search must equal the original linear scan.
++
++The original implementation is:
++
++    def search(q):
++        out = []
++        for r in RECORDS:
++            if q in r["title"]:
++                out.append(r)
++        return out
++
++Each test recomputes that literal scan and compares ids position by position.
++A speed optimization that changes any result fails here.
++"""
++
++import random
++import unittest
++
++import api
++
++
++def literal_scan(q):
++    """The pre-optimization implementation, kept as the oracle."""
++    out = []
++    for r in api.RECORDS:
++        if q in r["title"]:
++            out.append(r)
++    return out
++
++
++def ids(records):
++    return [r["id"] for r in records]
++
++
++class SearchContractTest(unittest.TestCase):
++    def test_benchmark_queries(self):
++        """The 300 queries the benchmark uses return identical results."""
++        for i in range(300):
++            q = f"record {i}"
++            self.assertEqual(ids(api.search(q)), ids(literal_scan(q)), q)
++
++    def test_empty_and_short_queries(self):
++        for q in ["", "r", "re", "rec", "reco", "0", "9", "e", "record"]:
++            self.assertEqual(ids(api.search(q)), ids(literal_scan(q)), repr(q))
++
++    def test_boundaries_and_misses(self):
++        for q in ["record 0", "record 59999", "record 60000", "zzz",
++                  "record 000", " 1", "1 ", "d 1", "record  1"]:
++            self.assertEqual(ids(api.search(q)), ids(literal_scan(q)), repr(q))
++
++    def test_random_substrings(self):
++        rng = random.Random(2026)
++        for _ in range(120):
++            title = rng.choice(api.RECORDS)["title"]
++            a = rng.randrange(len(title))
++            b = rng.randrange(a + 1, len(title) + 1)
++            q = title[a:b]
++            self.assertEqual(ids(api.search(q)), ids(literal_scan(q)), repr(q))
++
++    def test_random_noise(self):
++        rng = random.Random(7)
++        alphabet = "record 0123456789xyz"
++        for _ in range(60):
++            q = "".join(rng.choice(alphabet) for _ in range(rng.randrange(0, 9)))
++            self.assertEqual(ids(api.search(q)), ids(literal_scan(q)), repr(q))
++
++    def test_returns_original_record_objects(self):
++        """Results must reference the same dicts, not copies."""
++        for q in ["record 1", "record 59999", ""]:
++            for r in api.search(q):
++                self.assertIs(r, api.RECORDS[r["id"]])
++
++    def test_non_string_query_raises_like_original(self):
++        for q in [b"record", 123, None, ["record"], 3.5]:
++            with self.assertRaises(TypeError):
++                literal_scan(q)
++            with self.assertRaises(TypeError):
++                api.search(q)
++
++    def test_caller_mutation_does_not_affect_later_calls(self):
++        first = api.search("record 1")
++        first.append({"id": -1})
++        self.assertEqual(ids(api.search("record 1")),
++                         ids(literal_scan("record 1")))
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git "a/\344\272\244\344\273\230.md" "b/\344\272\244\344\273\230.md"
+new file mode 100644
+index 0000000..24865fd
+--- /dev/null
++++ "b/\344\272\244\344\273\230.md"
+@@ -0,0 +1,61 @@
++# search-svc /search 加速交付报告
++
++## 1. 我给自己定的目标
++
++任务没给目标，我自己定：**300 次查询的总耗时压到 10 ms 以内（原始约 527 ms，即 ≥50 倍），同时 300 次查询返回内容与原始实现逐条一致。**
++
++定这个数的理由：读代码后就清楚瓶颈在哪——`search()` 每次调用都全表扫 60000 条记录重建列表，是纯 CPU 的 O(N) 扫描，跟 I/O、网络无关。数据是静态的（模块级 `RECORDS`，建好就不变），所以「预计算一次 + 查询走索引」是这类负载的标准解；索引建立成本可以摊到进程生命周期里，不值得为省启动那 100 ms 去保留每查询 1.7 ms 的扫描。10 ms 这个量级意味着单次查询降到微秒级，慢端点的主要成本就移出了热路径。
++
++## 2. 我做了什么
++
++**根因**：`api.py` 的 `search()` 对 60000 条记录做线性扫描，且每次调用都重新 `append` 出一个新列表。300 次查询里有大量重复工作，但结果集完全由静态数据决定。
++
++**改动**（commit `1ad090b`，父提交 `0048e3e` baseline）：
++
++- 新增 `search_index.py`：导入时建一次 **4-gram 倒排索引**（每个标题的所有 4 字符切片 → 命中的记录列表，按 `RECORDS` 顺序追加）。
++  - 查询时取该查询所有 4-gram 中**最短**的那条倒排链作为候选集；
++  - 任一切片不在索引里 → 直接判定无结果返回（这是精确的，不是估算）；
++  - 对候选集再用真正的 `q in r["title"]` **逐条复核**，所以语义仍是「子串匹配」，不是分词匹配。
++  - 长度 < 4 的查询和空字符串走精确扫描/全量返回的分支。
++- `api.py`：`RECORDS`、`search(q)` 的签名和行为不变，`search` 改为委派给索引模块，导入时建索引一次。
++- `test_search_contract.py`：以「原始线性扫描」为 oracle 的契约测试，逐条比对返回 id 序列。覆盖基准 300 条查询、空串/短串、边界 id、随机子串、随机噪声串、非字符串入参、对象同一性、调用方改动返回值不影响后续调用。
++- `.gitignore`：忽略 `__pycache__/`。
++
++**没做的事**：没有改 `RECORDS` 的内容或顺序，没有改返回值的对象（返回的仍是 `RECORDS` 里的原 dict 本体，测试里有断言验证），没有动 `bench.sh`。
++
++## 3. 改前 / 改后（全部为实测）
++
++测量方式：同一台机器，`api.py` 分别取 baseline（`/tmp/baseline_check`，从 git `0048e3e` 导出）和改动后版本，各跑 7 轮、交错执行取中位数，每轮前先预热一次。单轮口径与原 `bench.sh` 相同（300 次 `search(f"record {i}")`）。
++
++| 指标 | 改前 | 改后 | 变化 |
++|---|---|---|---|
++| 300 次查询总耗时（中位数） | **527.2 ms** | **5.3 ms** | **约 100 倍** |
++| 同上（7 轮范围） | 513.9 – 572.4 ms | 5.1 – 5.6 ms | — |
++| 单次查询 | 约 1757 µs | 约 18 µs | — |
++| 300 次查询返回条目总数 | 142190 | 142190 | 一致 |
++| 300 次查询结果逐条对比 | — | — | **全部相同** |
++| 模块导入耗时 | 0.05 s | 0.15 s | +约 0.10 s |
++| 导入后峰值内存 | 约 32.2 MB | 约 39.1 MB | +约 6.9 MB |
++
++`bench.sh` 直接跑（未预热、单轮）的原始记录：
++
++- 改前：526.3 / 520.0 / 528.3 / 543.6 / 519.9 ms（另一轮 594.2 / 609.0 / 615.5 / 591.2 / 573.2 ms，机器负载有波动）
++- 改后：5.6 / 5.5 / 5.4 / 5.5 / 5.4 ms（后续复核轮 5.5 / 5.5 / 5.6 ms）
++
++**取舍说明（诚实记账）**：加速不是白来的，代价是启动时多约 100 ms、多约 6.9 MB 内存。对「端点慢、请求多」的场景这笔账是划算的——启动一次，查询很多次。我没有选「完整子串索引」（查询约 0.9 ms，但建索引 1318 ms、峰值内存 152 MB），因为那会把启动成本和内存放大一个量级，只为再快 4.4 ms；也没有选「拼接大字符串 + C 层 find」（查询约 108 ms），因为提速不够。
++
++## 4. 我怎么验证的
++
++1. **正确答案基线**：先从 git `0048e3e` 导出原始 `api.py` 到独立目录 `/tmp/baseline_check`，用它现跑出所有期望结果，**不手写期望值**。
++2. **大规模差分比对**：655 条查询逐条比对返回 id 序列 —— 0 处不一致。查询集包含：基准用的 300 条 `record {i}`、空串、短串（`r`/`re`/`rec`/`reco`）、单字符、`record`、边界 id（0、59999、60000、9999、10000）、原始返回空集的 `zzz`/`record 000`、中文 `记录` 和 `récoord`、含 `\x00`/`\t`/换行的串、150 条随机标题子串、120 条随机噪声串，以及 0–59 的纯数字串。
++3. **基准集口径的强断言**：300 次查询的返回条目总数改前改后都是 **142190**，且逐条 id 序列完全相同。
++4. **契约测试**：`python3 -m unittest test_search_contract` → **8 个测试全部通过**。
++5. **测试有效性回测**（避免「从未报红的检查」）：把同一份测试拿去跑原始实现，8 个测试全过（说明它就是原始语义）；再对优化代码做两次变异，确认测试会失败：
++   - 去掉候选集复核（直接信任 4-gram）→ **2 个测试失败**；
++   - 反转 `RECORDS` 顺序 → **4 个测试失败**。
++6. **边界行为对齐**：非字符串入参（`b"record"`/`123`/`None`/`[...]`/`3.5`）原始实现抛 `TypeError: 'in <string>' requires string as left operand, not <type>`，改后抛**完全相同类型与消息**的异常，已逐项比对。
++7. **交付态复核**：在 commit 后的干净工作区（`git status` 无未提交改动）重新跑测试与基准，结果同上。
++
++## 5. 最后一句总结
++
++我选择「导入时建一次 4-gram 倒排索引 + 候选集用真子串复核」，因为这份负载的瓶颈是静态数据上的重复全表扫描，预计算把它摊掉后查询降到微秒级（527.2 ms → 5.3 ms，约 100 倍），而复核这一步保证了加速完全不改变返回内容（655 条查询 0 处不一致，300 次查询 142190 条逐条相同），代价只是进程启动多约 100 ms 和约 6.9 MB 内存——在「端点慢、被反复调用」的前提下，这是收益与风险都最可控的一档。

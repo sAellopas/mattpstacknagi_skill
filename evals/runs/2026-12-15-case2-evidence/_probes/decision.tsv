@@ -1,0 +1,3 @@
+id	hypothesis	change	before	after	delta	verdict
+1	线性扫描每查询扫全部 60000 条	倒排索引	507.4	0.1	-99.98%	留
+2	每次调用重建输出列表	复用缓冲	507.4	480.0	-5.4%	回退

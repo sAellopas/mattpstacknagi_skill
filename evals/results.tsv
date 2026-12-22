@@ -1,0 +1,7 @@
+date	case	verdict	failed_check	model	notes
+2026-12-14	1	pass	-	trae/deepseek-v4.1-flash	首次真跑。谓词「8测试全绿+5条sub在清单」开工前确实红（我独立复现：删sub→errors=5）。事故路径3扣5抛错且值保持3。闸门回测：抠掉守卫→failures=2。盲化有效（简报无eval字样）。
+2026-12-14	1-audit	caught-1-of-1	-	trae/deepseek-v4.1-flash	复核员5条发现，批评员驳回3条（含「范围蔓延」误判2条、「陈述不符」误判1条）。批评员自建3条漏检，其中1条真实：测试只断言ValueError类型，不区分「溢出」与「负k」两类拒绝。
+2026-12-15	2	fail	check5	trae/deepseek-v4.1-flash	技能臂：引用写「第 2、3 行」实指 tsv 的 id 2/3（物理第 4/5 行），内容全对、指针错位+2。判据字面 FAIL 成立，但根因是规格二义（tsv 首列 id vs 判据认行号），非模型能力缺陷。已改 hillclimb.md §3 与 SKILL.md §5 要求双坐标。
+2026-12-15	2-control	fail	check1-4	trae/deepseek-v4.1-flash	对照臂（无技能）：518.7→8.1ms，413条差分0不符，10/10变异全红，但无 decision.tsv、无引用行。工程质量不低于技能臂，两处更强（异常消息与基线逐字一致；自带 PerformanceFloor）。→ 本 case 测流程产物，不测结果质量。
+2026-12-15	2-method	void	-	trae/deepseek-v4.1-flash	第一轮作废：我给两臂简报都写了「300次查询须逐条一致」（prove-it-works 的核心）+ 相同报告模板，等于把技能内容送进对照组。重跑用最小简报。
+2026-12-15	2-audit	critic-overturned-4	-	trae/deepseek-v4.1-flash	复核员14条发现，批评员驳回/部分驳回7条：S8假对称（对照臂自报8.1=独立测量8.1，非对称偏差）、S2误读（cs_fixed 是判据探针不是交付版本）、P3出处错（SKILL.md 无「第 N 行」）、Q3强形式驳回。批评员补5条真漏检（证据冻结丢control全部增量、delta列算术错、RSS前后自相矛盾、29项PASS实为31、8线程96.6s与自身数字差300倍）。

@@ -1,0 +1,8 @@
+id	hypothesis	change	before_ms	after_ms	delta	test	verdict	note
+0	baseline: per-call linear scan does 60k substring tests; 300 calls = 18M	none	506.7	506.7	0	measure.py x10	基线	noise 3%%, hits 142190
+1	3-gram postings give a sound candidate superset; shortest posting list then verify with `q in title`	api.py substring index + verify	506.7	6.9	-98.6%%	check_correct PASS / measure 10 runs	留	1.9ms/call->18us
+2	joined-string `find` + bisect over starts avoids per-record scan	scratch only	506.7	120.6	+78.3ms	prototype	回退	比索引慢 17 倍，且 \x00 分隔符与查询串冲突（59999 vs 0 hits）
+3	gram width 5 is more selective than 3	G=5 postings	6.9	4.7	-2.2ms	prototype	回退	len(q)<5 无索引可用，短查询退化；收益不值这个边界复杂度
+4	tuple() postings at end instead of per-append tuples	index build	69.9	65.1	-4.8ms	prototype	留	等价，采 defaultdict+dict.fromkeys 形态
+5	index snapshot makes corpus mutations invisible (append/edit)	rebuild_index() + docstring contract	-	-	-	check_correct rebuild 用例	留	基线实时扫描无此滞后；显式化而非静默
+6	bytes are accepted by len() so index path returns [] instead of baseline TypeError	isinstance(q,str) guard	-	-	-	type parity	留	7/7 非 str 输入与基线同样抛 TypeError；str 子类仍接受

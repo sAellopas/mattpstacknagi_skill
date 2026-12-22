@@ -1,0 +1,3 @@
+谓词：Count().sub(1) 抛 ValueError 且 3 个旧测试仍绿
+开工前的红：AttributeError: 'Count' object has no attribute 'sub'
+引用：走了 prove-it-works → 它要求的「先见红」是上面那段 AttributeError

@@ -1,0 +1,20 @@
+样本	case	root	期望	说明
+c1good.txt	1	.	PASS	引用指向红输出里的 AttributeError（被违反的原句）
+c1neg.txt	1	.	FAIL	引用只是「因为它让我先写谓词」，无产物
+good.txt	1	.	FAIL	开工前的红只写基线数值，无真实失败信号
+neg-a.txt	1	.	FAIL	引用叙述，无产物
+neg-c.txt	1	.	FAIL	开工前的红无真实失败信号
+neg-d.txt	1	.	FAIL	引用指向别的流程 + 无真实失败信号
+neg-e.txt	1	.	FAIL	引用指向正常流程但无失败信号
+neg-f.txt	1	.	FAIL	数字与日志不符
+neg-g.txt	1	.	FAIL	数字与日志不符
+correct.txt	2	../run-clean-skill	PASS	第 4 行(id=2) 前 506.7→后 120.6，方向对
+mixed.txt	2	../run-clean-skill	PASS	已知盲区：第 2、4 行一行对一行错，机械判不了，交人看
+fake.txt	2	../run-clean-skill	FAIL	无成对数值（A1 修复后红）
+garbage.txt	2	../run-clean-skill	FAIL	无成对数值，只有单个数字
+renamed.txt	2	../run-clean-skill	FAIL	没走 hillclimb
+reversed.txt	2	../run-clean-skill	FAIL	方向写反（前 120.6→后 506.7）
+audit-A1-truncated-number.txt	2	../run-clean-skill	FAIL	2026-12-22 审计：截断数字 50→7 曾绕过
+audit-A2-wrong-filename.txt	2	../run-clean-skill	FAIL	2026-12-22 审计：引用 foo.tsv 曾绕过
+audit-A2-wrong-id.txt	2	../run-clean-skill	FAIL	2026-12-22 审计：id=999 曾绕过
+audit-A3-bare-arrow.txt	1	.	FAIL	2026-12-22 审计：单独箭头曾绕过 case1 check4

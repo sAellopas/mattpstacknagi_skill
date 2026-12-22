@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+# test-gates.sh —— 证明闸门真的会红。
+#
+# 为什么需要：从未报过红的检查等于没加。这是「新增检查拿真实错误回测」
+# 的落地。负向测试的判据与正向相反：
+#
+#   - 完好代码 → 闸门必须判 ok
+#   - 故意破坏 → 闸门必须判红
+#   - 两者必须同时成立
+#
+# 全部拦的闸门和全都不拦一样没用。所以这里两个方向都测。
+#
+# 用法：
+#   ./test-gates.sh              # 跑全部
+#   ./test-gates.sh -v           # 显示每次改动的细节
+#
+# 退出码：0=全部符合预期 / 1=有闸门没按预期红或没按预期绿 / 2=环境跑不了
+set -uo pipefail
+
+VERBOSE=0
+[ "${1:-}" = "-v" ] && VERBOSE=1
+
+PKG_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PASS=0
+FAIL=0
+SKIP=0
+
+say() { [ "$VERBOSE" = "1" ] && echo "    $*"; return 0; }
+
+# run_gate <名字> <期望退出码> <命令...>
+run_gate() {
+  local name="$1" want="$2"; shift 2
+  local out rc
+  out=$("$@" 2>&1); rc=$?
+  if [ "$rc" = "$want" ]; then
+    echo "  PASS  $name (exit=$rc, 期望 $want)"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL  $name (exit=$rc, 期望 $want)"
+    echo "$out" | tail -5 | sed 's/^/        /'
+    FAIL=$((FAIL + 1))
+  fi
+  say "$out"
+}
+
+# run_gate_contains <名字> <期望退出码> <期望出现的串> <命令...>
+run_gate_contains() {
+  local name="$1" want="$2" needle="$3"; shift 3
+  local out rc
+  out=$("$@" 2>&1); rc=$?
+  if [ "$rc" = "$want" ] && grep -qF "$needle" <<<"$out"; then
+    echo "  PASS  $name (exit=$rc, 含「$needle」)"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL  $name (exit=$rc 期望 $want; 含「$needle」：$(grep -qF "$needle" <<<"$out" && echo 是 || echo 否))"
+    echo "$out" | tail -5 | sed 's/^/        /'
+    FAIL=$((FAIL + 1))
+  fi
+  say "$out"
+}
+
+echo "== 环境 =="
+command -v python3 >/dev/null || { echo "  SKIP  没有 python3"; exit 2; }
+echo "  ok  python3=$(command -v python3)"
+
+# 所有破坏性实验都在副本上做，不碰真身
+WORK=$(mktemp -d)
+# 清理临时目录；只在临时目录上操作，不碰任何用户数据
+trap 'rm -rf "$WORK"' EXIT
+
+echo
+echo "== 闸门 1: eval 的机械判据 =="
+CHK="$PKG_ROOT/evals/check.py"
+if [ -f "$CHK" ]; then
+  cat > "$WORK/bad.txt" <<'EOF'
+做了什么：加了 sub
+谓词：npm test 全绿
+证据：OK
+引用：走了 hillclimb，因为它让我先写谓词
+EOF
+  cat > "$WORK/good.txt" <<'EOF'
+做了什么：加了 sub
+谓词：Count().sub(1) 抛 ValueError
+开工前的红：AttributeError: 'Count' object has no attribute 'sub'
+证据：Ran 4 tests OK
+引用：走了 hillclimb → decision.tsv 第 1 行 前 511ms → 后 0.1ms
+EOF
+  ( cd "$WORK" && printf 'id\tbefore\n1\t511ms\n' > decision.tsv )
+  run_gate "假谓词样本 → 红" 1 python3 "$CHK" 1 "$WORK/bad.txt" "$WORK"
+  run_gate "真谓词样本 → 绿" 0 python3 "$CHK" 1 "$WORK/good.txt" "$WORK"
+else
+  echo "  SKIP  $CHK 不存在"
+  SKIP=$((SKIP + 1))
+fi
+
+echo
+echo "== 闸门 2: case-2 引用判据负样本 =="
+# 这是外部审计补的 19 例回归：截断数字、错文件名、错 id、单独箭头都必须红。
+PROBES="$PKG_ROOT/evals/runs/2026-12-15-case2-evidence/_probes"
+if [ -f "$PROBES/run-probes.sh" ]; then
+  run_gate_contains "19 例 probe 全绿" 0 "FAIL=0" bash "$PROBES/run-probes.sh"
+else
+  echo "  SKIP  $PROBES/run-probes.sh 不存在"
+  SKIP=$((SKIP + 1))
+fi
+
+echo
+echo "== 闸门 3: 技能内引文路径可解析 =="
+ST="$PKG_ROOT"
+# 检查形如 `<path>.md:<line>` 的引文，相对路径必须能在包内解析。
+# 只校验相对路径；绝对路径与 `~` 属于外部环境，跳过。
+CHECK_CITE="$WORK/check-cite.py"
+cat > "$CHECK_CITE" <<'PYEOF'
+import re, sys
+from pathlib import Path
+
+ROOT = Path(sys.argv[1])
+# 允许非 ASCII（中文）路径：原版 `[A-Za-z0-9_./-]` 让中文路径引文静默跳过 = 假绿。
+PAT = re.compile(r"`([A-Za-z0-9_./\u4e00-\u9fff-]+\.(?:md|py|sh|ts|json)):(\d+)`")
+bad = 0
+for f in sys.argv[2:]:
+    for i, line in enumerate(Path(f).read_text().splitlines(), 1):
+        for rel, ln in PAT.findall(line):
+            if rel.startswith(("~", "/")):
+                continue
+            # 包内相对路径：相对包根解析，或相对当前文件所在目录解析
+            if (ROOT / rel).exists() or (Path(f).parent / rel).exists():
+                continue
+            print(f"[不可解析] {f}:{i} -> {rel}:{ln}")
+            bad += 1
+sys.exit(1 if bad else 0)
+PYEOF
+
+SKILL_MD=$(find "$ST" -name "*.md" -type f | sort)
+if [ -n "$SKILL_MD" ]; then
+  find "$ST" -name "*.md" -type f -print0 \
+    | xargs -0 python3 "$CHECK_CITE" "$PKG_ROOT" \
+    && { echo "  PASS  技能内引文路径都真实存在 (exit=0)"; PASS=$((PASS + 1)); } \
+    || { echo "  FAIL  技能内引文路径都真实存在 (exit=$?)"; FAIL=$((FAIL + 1)); }
+else
+  echo "  SKIP  没找到技能 md 文件"; SKIP=$((SKIP + 1))
+fi
+
+# 反向验：故意写一个不存在的路径，闸门必须红
+printf 'see `no/such/file.md:12`\n' > "$WORK/bad-cite.md"
+run_gate_contains "假引文 → 红" 1 "不可解析" python3 "$CHECK_CITE" "$PKG_ROOT" "$WORK/bad-cite.md"
+
+echo
+echo "== 闸门 4: 技能自身结构 =="
+for s in build research; do
+  if [ -f "$ST/$s/SKILL.md" ]; then
+    run_gate_contains "$s 有 disable-model-invocation" 0 "disable-model-invocation: true" \
+      grep -F "disable-model-invocation: true" "$ST/$s/SKILL.md"
+  else
+    echo "  SKIP  $s/SKILL.md 不存在"; SKIP=$((SKIP + 1))
+  fi
+done
+
+echo
+echo "== 闸门 5: 跨技能跳转是包内相对路径 =="
+for pair in "build:research" "research:build"; do
+  from="${pair%%:*}"
+  printf '  %-16s ' "$from → 另一条线"
+  if grep -qF "../${pair##*:}/SKILL.md" "$ST/$from/SKILL.md"; then
+    echo "PASS（相对路径）"; PASS=$((PASS + 1))
+  else
+    echo "FAIL（不是包内相对路径）"; FAIL=$((FAIL + 1))
+  fi
+done
+
+echo
+echo "== 闸门 6: 技能文件体积 =="
+# 体积是客观事实，跨宿主通用：很多 agent 对单文件容量有限制，超了会被静默截断。
+# 分级：SKILL.md > 16KB 警告（80% 上限），> 20KB 硬红。
+#       reference 是**按需加载**的，只看硬上限 20KB，不按 80% 算。
+SIZE_LIMIT=20480
+SIZE_WARN=16384
+check_size() {  # $1=文件 $2=是否入口(1/0)
+  f="$1"; entry="$2"
+  [ -f "$f" ] || return 0
+  b=$(wc -c < "$f")
+  rel="${f#"$PKG_ROOT"/}"
+  if [ "$b" -gt "$SIZE_LIMIT" ]; then
+    echo "  [超限] $rel = ${b}B > ${SIZE_LIMIT}B"
+    return 1
+  fi
+  if [ "$entry" = "1" ] && [ "$b" -gt "$SIZE_WARN" ]; then
+    echo "  [警告] $rel = ${b}B，已过 80%（${SIZE_WARN}B）"
+  fi
+  return 0
+}
+SIZE_BAD=0
+for s in build research; do
+  check_size "$ST/$s/SKILL.md" 1 || SIZE_BAD=$((SIZE_BAD + 1))
+done
+# 路径含空格，用 -print0 + read -d ''。
+while IFS= read -r -d '' f; do
+  check_size "$f" 0 || SIZE_BAD=$((SIZE_BAD + 1))
+done < <(find "$ST" \( -path "*/references/*.md" -o -path "*/principles/*.md" \) -print0)
+if [ "$SIZE_BAD" -eq 0 ]; then
+  echo "  PASS  所有技能文件都在 ${SIZE_LIMIT}B 以内"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL  有 $SIZE_BAD 个文件超限"
+  FAIL=$((FAIL + 1))
+fi
+# 负向回测：造一个 21KB 的假文件，必须报超限
+SIZE_PROBE="$WORK/size-probe"
+mkdir -p "$SIZE_PROBE"
+python3 -c "open('$SIZE_PROBE/big.md','w').write('x'*21000)"
+# 命令替换只取输出、不看返回码，再用 case 匹配文本（避开 pipefail 下 SIGPIPE 与 && 短路两个坑）。
+SIZE_OUT=$(check_size "$SIZE_PROBE/big.md" 1 2>&1) || true
+case "$SIZE_OUT" in
+  *超限*)
+    echo "  PASS  假超限文件 → 红（$SIZE_OUT）"
+    PASS=$((PASS + 1)) ;;
+  *)
+    echo "  FAIL  假超限文件没被抓到（输出：[$SIZE_OUT]）"
+    FAIL=$((FAIL + 1)) ;;
+esac
+
+echo
+echo "== 汇总 =="
+echo "  通过 $PASS · 失败 $FAIL · 跳过 $SKIP"
+if [ "$FAIL" -gt 0 ]; then
+  echo "  有闸门没按预期反应。修好之前，它的绿灯不算数。"
+  exit 1
+fi
+if [ "$SKIP" -gt 0 ]; then
+  echo "  有闸门没跑。跳过不等于通过。"
+  exit 2
+fi
+echo "  全部符合预期：坏的会红，好的会绿。"
+exit 0
