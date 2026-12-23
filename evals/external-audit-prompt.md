@@ -44,18 +44,18 @@
 **要读的核心文件（9 个，每个 < 20KB，全读）：**
 
 ```
-my-skills/build/SKILL.md
-my-skills/build/principles/prove-it-works.md
-my-skills/build/references/autonomous-run.md
-my-skills/build/references/hillclimb.md
-my-skills/build/references/independent-review.md
-my-skills/build/references/pause-safely.md
-my-skills/build/references/session-pickup.md
-my-skills/research/SKILL.md
-my-skills/research/references/independent-review.md
+build/SKILL.md
+build/principles/prove-it-works.md
+build/references/autonomous-run.md
+build/references/hillclimb.md
+build/references/independent-review.md
+build/references/pause-safely.md
+build/references/session-pickup.md
+research/SKILL.md
+research/references/independent-review.md
 ```
 
-辅助材料（需要时再读）：`my-skills/evals/README.md`、`my-skills/evals/check.py`、`my-skills/evals/cases/` 三条 case、`my-skills/evals/runs/` 两次实跑报告。
+辅助材料（需要时再读）：`evals/README.md`、`evals/check.py`、`evals/cases/` 三条 case、`evals/runs/` 两次实跑报告。
 
 ---
 
