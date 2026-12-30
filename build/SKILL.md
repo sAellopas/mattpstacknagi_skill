@@ -141,7 +141,7 @@ disable-model-invocation: true
 | `SKILL.md` | **20 KB 硬限，16 KB 告警** | 不同 agent 对单文件容量限制不一，超了会被**静默截断**；即使不截断，入口越大注意力越散 |
 | `references/*.md` | 20 KB 硬限 | 按需读，只防单文件过大 |
 
-`test-gates.sh` 的闸门 5 会机械检查（超限红、撑大假文件回测红）。要加内容先想清楚放哪：**规则进 `SKILL.md`，长解释进 `references/`**，别把入口写成全集。
+`test-gates.sh` 的闸门 6 会机械检查（超限红、撑大假文件回测红）。要加内容先想清楚放哪：**规则进 `SKILL.md`，长解释进 `references/`**，别把入口写成全集。
 
 ## 5. 交付：三件套 + 一句引用
 
