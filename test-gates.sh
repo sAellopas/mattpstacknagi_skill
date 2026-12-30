@@ -220,6 +220,38 @@ case "$SIZE_OUT" in
 esac
 
 echo
+echo "== 闸门 7: 开工对齐 ≠ 宿主专属追问档位 =="
+# 开工对齐必须独立于宿主 AGENTS.md 的「浅问/常规/深挖」档位：
+# 有对齐条款、且不把宿主专属档位绑进 skill，两者要同时成立。
+ALIGN="$ST/build/SKILL.md"
+check_align() {
+  grep -qF "开工对齐" "$1" || return 1
+  if grep -qE "浅问|常规档|深挖" "$1"; then return 1; fi
+  return 0
+}
+run_gate "build/SKILL.md 开工对齐 → 绿" 0 check_align "$ALIGN"
+# 反向验 A：把宿主档位塞回副本，闸门必须红
+cp "$ALIGN" "$WORK/skill-with-host-tier.md"
+printf '\n追问用浅问/常规/深挖三档。\n' >> "$WORK/skill-with-host-tier.md"
+run_gate "宿主档位混入 → 红" 1 check_align "$WORK/skill-with-host-tier.md"
+# 反向验 B：删掉开工对齐的副本，闸门必须红
+grep -v "开工对齐" "$ALIGN" > "$WORK/skill-no-align.md"
+run_gate "删掉开工对齐 → 红" 1 check_align "$WORK/skill-no-align.md"
+
+echo
+echo "== 闸门 8: 跨端交接覆盖 =="
+PICKUP="$ST/build/references/session-pickup.md"
+check_handoff() {
+  grep -qF "跨端交接" "$1" || return 1
+  grep -qF "下一步与分工" "$1" || return 1
+  return 0
+}
+run_gate "session-pickup 跨端交接 → 绿" 0 check_handoff "$PICKUP"
+# 反向验：删掉跨端交接段，闸门必须红
+grep -v "跨端交接" "$PICKUP" > "$WORK/pickup-no-handoff.md"
+run_gate "删掉跨端交接 → 红" 1 check_handoff "$WORK/pickup-no-handoff.md"
+
+echo
 echo "== 汇总 =="
 echo "  通过 $PASS · 失败 $FAIL · 跳过 $SKIP"
 if [ "$FAIL" -gt 0 ]; then
