@@ -314,6 +314,62 @@ grep -v "依赖的那一个事实" "$PROVE" > "$WORK/prove-no-safety.md"
 run_gate "删掉安全结论定级 → 红" 1 check_safety "$WORK/prove-no-safety.md"
 
 echo
+echo "== 闸门 12: frontmatter 白名单 + 相对链接存在性 =="
+# 借自 nagi-studio scripts/check.py（只读参考，未搬代码）：
+# - frontmatter 白名单：多一个键就红——多出来的键是潜在的宿主分支入口。
+#   nagi-studio 只许 name+description；自家白名单 = 三键，第三个是 DSH 宿主
+#   支持的精确 kebab-case 键 disable-model-invocation（发现规则已核实），
+#   闸门 4 同时查它必须存在。名单收窄到宿主真实支持的键，不是照抄也不是放松。
+# - 文中 markdown 相对链接指向的文件必须真实存在——断链不会红就永远是假绿。
+CHECK_FM="$WORK/check-fm.py"
+cat > "$CHECK_FM" <<'PYEOF'
+import re, sys
+from pathlib import Path
+
+FM_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.DOTALL)
+KEY_RE = re.compile(r"^([A-Za-z0-9_-]+):", re.M)
+ALLOWED = {"name", "description", "disable-model-invocation"}
+LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+bad = 0
+
+for f in sys.argv[1:]:
+    p = Path(f)
+    text = p.read_text(encoding="utf-8")
+    m = FM_RE.match(text)
+    if m:
+        keys = set(KEY_RE.findall(m.group(1)))
+        extra = keys - ALLOWED
+        if extra:
+            print(f"[多余键] {p}: frontmatter 有 {sorted(extra)}，只许 name/description")
+            bad += 1
+    # 相对链接：相对当前文件所在目录解析；忽略 http(s)/mailto/锚点/绝对路径
+    for i, line in enumerate(text.splitlines(), 1):
+        for tgt in LINK_RE.findall(line):
+            if tgt.startswith(("http://", "https://", "mailto:", "/", "#", "~")):
+                continue
+            tgt_clean = tgt.split("#", 1)[0]
+            if not tgt_clean:
+                continue
+            if not (p.parent / tgt_clean).exists():
+                print(f"[断链] {p}:{i} -> {tgt}")
+                bad += 1
+
+sys.exit(1 if bad else 0)
+PYEOF
+
+# 路径含空格，用 -print0 + xargs -0，不能让 word-split 拆开「ALL project」
+run_gate "全部技能 md frontmatter + 链接 → 绿" 0 bash -c \
+  "find '$ST' -name '*.md' -type f -print0 | xargs -0 python3 '$CHECK_FM'"
+# 反向验 A：frontmatter 多余键 → 红
+cp "$ST/build/SKILL.md" "$WORK/fm-extra.md"
+sed -i '3a\
+priority: high' "$WORK/fm-extra.md"
+run_gate "frontmatter 多余键 → 红" 1 python3 "$CHECK_FM" "$WORK/fm-extra.md"
+# 反向验 B：断链 → 红
+printf '[x](no-such-file.md)\n' > "$WORK/link-broken.md"
+run_gate "相对链接断链 → 红" 1 python3 "$CHECK_FM" "$WORK/link-broken.md"
+
+echo
 echo "== 汇总 =="
 echo "  通过 $PASS · 失败 $FAIL · 跳过 $SKIP"
 if [ "$FAIL" -gt 0 ]; then
