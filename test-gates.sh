@@ -370,6 +370,47 @@ printf '[x](no-such-file.md)\n' > "$WORK/link-broken.md"
 run_gate "相对链接断链 → 红" 1 python3 "$CHECK_FM" "$WORK/link-broken.md"
 
 echo
+echo "== 闸门 13: 前提检验 + 决策日志接力归属 =="
+HILL="$ST/build/references/hillclimb.md"
+check_premise() {
+  grep -qF "连续被拒先怀疑前提" "$1" || return 1
+  grep -qF "前提为假时结果会不同的观测" "$1" || return 1
+  return 0
+}
+run_gate "hillclimb 前提检验条款 → 绿" 0 check_premise "$HILL"
+# 反向验：删掉前提检验，闸门必须红
+grep -v "连续被拒先怀疑前提" "$HILL" > "$WORK/hill-no-premise.md"
+run_gate "删掉前提检验 → 红" 1 check_premise "$WORK/hill-no-premise.md"
+check_startrow() {
+  grep -qF "第一行必须是 start 行" "$1" || return 1
+  grep -qF "追加一行 supersede，不许改删历史行" "$1" || return 1
+  return 0
+}
+run_gate "hillclimb 决策日志接力归属 → 绿" 0 check_startrow "$HILL"
+# 反向验：删掉 start 行机制，闸门必须红
+grep -v "第一行必须是 start 行" "$HILL" > "$WORK/hill-no-start.md"
+run_gate "删掉 start 行机制 → 红" 1 check_startrow "$WORK/hill-no-start.md"
+
+echo
+echo "== 闸门 14: 产物落点地图 =="
+ENTRY="$ST/build/SKILL.md"
+AMAP="$ST/build/references/artifact-map.md"
+check_artifact() {
+  grep -qF "artifact-map" "$1" || return 1
+  grep -qF "产物落点" "$1" || return 1
+  return 0
+}
+run_gate "build/SKILL.md 产物落点条款 → 绿" 0 check_artifact "$ENTRY"
+# 反向验 A：删掉入口条款，闸门必须红
+grep -v "产物落点" "$ENTRY" > "$WORK/skill-no-amap.md"
+run_gate "删掉产物落点条款 → 红" 1 check_artifact "$WORK/skill-no-amap.md"
+# 反向验 B：长解释缺失（lazy 创建 + 三问），闸门必须红
+check_amap() { [ -f "$1" ] && grep -qF "Lazy 创建" "$1" && grep -qF "难逆转" "$1" && grep -qF "固定落点表" "$1"; }
+run_gate "artifact-map 长解释 → 绿" 0 check_amap "$AMAP"
+printf '占位\n' > "$WORK/amap-empty.md"
+run_gate "空长解释 → 红" 1 check_amap "$WORK/amap-empty.md"
+
+echo
 echo "== 汇总 =="
 echo "  通过 $PASS · 失败 $FAIL · 跳过 $SKIP"
 if [ "$FAIL" -gt 0 ]; then
