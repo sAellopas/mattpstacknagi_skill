@@ -252,6 +252,68 @@ grep -v "跨端交接" "$PICKUP" > "$WORK/pickup-no-handoff.md"
 run_gate "删掉跨端交接 → 红" 1 check_handoff "$WORK/pickup-no-handoff.md"
 
 echo
+echo "== 闸门 9: 探测边界与能力探测失败兜底 =="
+ENTRY="$ST/build/SKILL.md"
+BOUND="$ST/build/references/probe-boundaries.md"
+check_probe_boundary() {
+  grep -qF "探测边界" "$1" || return 1
+  grep -qF "按最保守可用路径 C" "$1" || return 1
+  grep -qF "probe-boundaries.md" "$1" || return 1
+  return 0
+}
+run_gate "build/SKILL.md 探测边界兜底 → 绿" 0 check_probe_boundary "$ENTRY"
+# 反向验 A：删掉探测边界条款，闸门必须红
+grep -v "探测边界" "$ENTRY" > "$WORK/skill-no-probe.md"
+run_gate "删掉探测边界 → 红" 1 check_probe_boundary "$WORK/skill-no-probe.md"
+# 反向验 B：长解释缺失，闸门必须红
+check_ref() { [ -f "$1" ] && grep -qF "伪并发" "$1" && grep -qF "没探到" "$1"; }
+run_gate "probe-boundaries 长解释 → 绿" 0 check_ref "$BOUND"
+printf '占位\n' > "$WORK/probe-empty.md"
+run_gate "空长解释 → 红" 1 check_ref "$WORK/probe-empty.md"
+
+echo
+echo "== 闸门 10: 写前对齐门禁（改规则前） =="
+ENTRY="$ST/build/SKILL.md"
+DLOG="$ST/build/references/decision-log.md"
+check_pre_write() {
+  grep -qF "decision-log" "$1" || return 1
+  grep -qF "冲突点" "$1" || return 1
+  return 0
+}
+run_gate "build/SKILL.md 写前对齐门禁入口 → 绿" 0 check_pre_write "$ENTRY"
+# 反向验 A：删掉入口条款，闸门必须红
+grep -v "decision-log" "$ENTRY" > "$WORK/skill-no-prewrite.md"
+run_gate "删掉写前对齐门禁 → 红" 1 check_pre_write "$WORK/skill-no-prewrite.md"
+# 反向验 B：长解释缺失，闸门必须红
+check_dlog() { [ -f "$1" ] && grep -qF "双门槛" "$1" && grep -qF "拒绝记录" "$1" && grep -qF "冲突点" "$1"; }
+run_gate "decision-log 长解释 → 绿" 0 check_dlog "$DLOG"
+printf '占位\n' > "$WORK/dlog-empty.md"
+run_gate "空长解释 → 红" 1 check_dlog "$WORK/dlog-empty.md"
+
+echo
+echo "== 闸门 11: 报数与影响面纪律 =="
+HILL="$ST/build/references/hillclimb.md"
+PROVE="$ST/build/principles/prove-it-works.md"
+check_numbers() {
+  grep -qF "limiter" "$1" || return 1
+  grep -qF "inconclusive" "$1" || return 1
+  return 0
+}
+run_gate "hillclimb 报数纪律 → 绿" 0 check_numbers "$HILL"
+# 反向验 A：删掉报数纪律，闸门必须红
+grep -v "limiter" "$HILL" > "$WORK/hill-no-num.md"
+run_gate "删掉报数纪律 → 红" 1 check_numbers "$WORK/hill-no-num.md"
+check_safety() {
+  grep -qF "依赖的那一个事实" "$1" || return 1
+  grep -qF "不许写「已证明安全」" "$1" || return 1
+  return 0
+}
+run_gate "prove-it-works 安全结论定级 → 绿" 0 check_safety "$PROVE"
+# 反向验 B：删掉安全结论定级，闸门必须红
+grep -v "依赖的那一个事实" "$PROVE" > "$WORK/prove-no-safety.md"
+run_gate "删掉安全结论定级 → 红" 1 check_safety "$WORK/prove-no-safety.md"
+
+echo
 echo "== 汇总 =="
 echo "  通过 $PASS · 失败 $FAIL · 跳过 $SKIP"
 if [ "$FAIL" -gt 0 ]; then
