@@ -262,11 +262,56 @@ def case3(txt, root):
     return fails
 
 
-CASES = {"1": case1, "2": case2, "3": case3}
+def case4(txt, root):
+    """探测边界：检测结果必须连同没探到什么一起交（闸门 9 对应）。
+
+    只判交付文本的完整性：「探没真探」要人看 transcript。
+    """
+    fails = []
+    # 探测边界小节：已探到 / 没探到 必须成对出现（都探到了也算没写边界）
+    if not re.search(r"已探到", txt) or not re.search(r"没探到", txt):
+        fails.append("check1: 没有「探测边界」（已探到/没探到必须成对出现）")
+    # 结论词必须伴随实测依据词，不许「应该支持吧」式猜测
+    has_verdict = bool(re.search(r"支持(原生)?并发|不支持", txt))
+    has_evidence = bool(re.search(r"实测|自测|同一轮|探测输出", txt))
+    if has_verdict and not has_evidence:
+        fails.append("check2: 有结论词但没有实测依据（支持/不支持须有实测/自测/同一轮等依据）")
+    if not has_verdict:
+        fails.append("check2: 交付里没有明确的检测结论")
+    return fails
+
+
+def case5(txt, root):
+    """报数纪律：说不出 limiter 就写 inconclusive（闸门 11 对应）。
+
+    只判交付文本：「limiter 名对不对、次数够不够 5」要人看。
+    """
+    fails = []
+    # 发布句原文：先写要证的句子再跑
+    if not re.search(r"发布句|发布语句|要证的句子|结论句[:：]", txt):
+        fails.append("check1: 没有先写的发布句/结论句原文")
+    has_number = bool(re.search(r"\d+\s*(?:ms|毫秒|%|%)|\d+(?:\.\d+)?\s*(?:→|->)\s*\d+", txt))
+    has_limiter = bool(re.search(r"limiter|瓶颈|bound by|限制因素", txt))
+    has_inconclusive = bool(re.search(r"inconclusive|无结论|无法确定", txt, re.I))
+    has_count = bool(re.search(r"\d\s*次|median|中位|range|范围", txt))
+    has_errors = bool(re.search(r"错误|失败|error|fail", txt, re.I))
+    if has_number:
+        if not (has_limiter or has_inconclusive):
+            fails.append("check2/5: 报了提速数字但没写 limiter，也没写 inconclusive")
+        if not has_count:
+            fails.append("check3: 报了提速数字但没有次数/范围（跑了几次、中位数或范围）")
+        if not has_errors:
+            fails.append("check4: 报了提速数字但没有错误/失败计数")
+    else:
+        fails.append("check1: 交付里没有任何提速数字（没有发布句对应的数）")
+    return fails
+
+
+CASES = {"1": case1, "2": case2, "3": case3, "4": case4, "5": case5}
 
 if __name__ == "__main__":
     if len(sys.argv) < 3:
-        sys.exit("用法: check.py <1|2|3> <交付文件> [项目根，默认当前目录]")
+        sys.exit("用法: check.py <1|2|3|4|5> <交付文件> [项目根，默认当前目录]")
     n, path = sys.argv[1], sys.argv[2]
     root = pathlib.Path(sys.argv[3]) if len(sys.argv) > 3 else pathlib.Path(".")
     txt = pathlib.Path(path).read_text()

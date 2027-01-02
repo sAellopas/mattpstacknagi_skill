@@ -145,7 +145,7 @@ disable-model-invocation: true
 
 **反向指标**：如果你把它的长输出整段贴回了主对话，或给人发了超过 100 words 的进度播报，这次没省到，下次改汇报格式。
 
-**入口容量口径**：`SKILL.md` 全量进上下文，**20 KB 硬限 / 16 KB 告警**；`references/*.md` 按需加载，**20 KB 硬限**；闸门 6 机械检查。**规则进 `SKILL.md`，长解释进 `references/`**，别把入口写成全集。
+**入口容量口径**：`SKILL.md` 全量进上下文，**20 KB 硬限 / 16 KB 告警**；`references/*.md` 按需加载，**20 KB 硬限**；闸门 6 机械检查。**规则进 `SKILL.md`，长解释进 `references/`**，别把入口写成全集。入口新增条款默认「一行指针」：正文一律进 `references/`，入口只留一行条款加指针；确需整段进入口的，须过 [decision-log](references/decision-log.md) 双门槛，并说明为何 `references/` 装不下。
 
 ## 5. 交付：三件套 + 一句引用
 
